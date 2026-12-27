@@ -1,5 +1,7 @@
 # Twiggy Genie
 
+**Live:** https://twiggy-genie-dtvo.onrender.com (MCP server at `https://twiggy-genie-dtvo.onrender.com/mcp`). It runs on a free instance that sleeps when idle, so the first request can take about a minute.
+
 Order food from any AI assistant, over MCP. One service contains three pieces:
 
 - **Commerce API**: restaurants, menus, carts, orders and an order simulator, seeded from the Twiggy dataset.
@@ -31,7 +33,7 @@ Without `DATABASE_URL` it uses embedded Postgres in `.data/`. The MCP server wor
 ## Get a test token
 
 ```sh
-curl -X POST http://localhost:3000/api/eval/token \
+curl -X POST https://twiggy-genie-dtvo.onrender.com/api/eval/token \
   -H 'Content-Type: application/json' \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 # {"token":"twg_eval_..."}
@@ -41,19 +43,19 @@ Each call creates a fresh user, delivering to the default area of the city. Real
 
 ## Connect a client
 
-**MCP Inspector:** `npx @modelcontextprotocol/inspector`, transport *Streamable HTTP*, URL `http://localhost:3000/mcp`, header `Authorization: Bearer <token>`.
+**MCP Inspector:** `npx @modelcontextprotocol/inspector`, transport *Streamable HTTP*, URL `https://twiggy-genie-dtvo.onrender.com/mcp`, header `Authorization: Bearer <token>`.
 
 **Cursor** (`~/.cursor/mcp.json`):
 
 ```json
-{ "mcpServers": { "twiggy": { "url": "http://localhost:3000/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
+{ "mcpServers": { "twiggy": { "url": "https://twiggy-genie-dtvo.onrender.com/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
 ```
 
 **Claude Desktop** (`claude_desktop_config.json`), through the `mcp-remote` bridge:
 
 ```json
 { "mcpServers": { "twiggy": { "command": "npx",
-  "args": ["-y", "mcp-remote", "http://localhost:3000/mcp", "--header", "Authorization:${TWIGGY_AUTH}"],
+  "args": ["-y", "mcp-remote", "https://twiggy-genie-dtvo.onrender.com/mcp", "--header", "Authorization:${TWIGGY_AUTH}"],
   "env": { "TWIGGY_AUTH": "Bearer <token>" } } } }
 ```
 
@@ -102,7 +104,7 @@ What the dataset cannot satisfy: there is no paneer biryani or chicken biryani i
 
 ## Deploy
 
-`Dockerfile` and `render.yaml` are included. On Render: New, Blueprint, pick this repo, then set `DATABASE_URL` (Neon or Supabase) and a model key. Use a real database there: embedded Postgres is lost on every redeploy. Run one instance, because live updates are held in memory.
+`Dockerfile` and `render.yaml` are included. On Render: New, Blueprint, pick this repo, then set `DATABASE_URL` (Neon or Supabase) and a model key. The live site runs this way, on Render and Neon in Singapore, and redeploys on every push to `main`. Use a real database there: embedded Postgres is lost on every redeploy. Run one instance, because live updates are held in memory.
 
 ## Beyond the core
 

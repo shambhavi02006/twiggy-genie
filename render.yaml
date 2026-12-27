@@ -3,9 +3,14 @@ services:
     name: twiggy-genie
     runtime: docker
     plan: free
+    region: singapore
     healthCheckPath: /healthz
     envVars:
       - key: DATABASE_URL # Neon or Supabase connection string
         sync: false
       - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY # any one model key is enough; the others are fallbacks
+        sync: false
+      - key: GROQ_API_KEY
         sync: false
