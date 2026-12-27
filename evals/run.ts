@@ -50,7 +50,7 @@ async function say(token: string, message: string): Promise<Turn> {
     if (e.type === 'text') turn.reply += e.delta
     if (e.type === 'tool_start') args.set(e.id, e.args)
     if (e.type === 'tool_end') turn.tools.push({ name: e.name, ok: e.ok, args: args.get(e.id), result: e.result })
-    if (e.type === 'done') Object.assign(turn, { ms: e.ms, cost: e.cost_usd, usage: e.usage })
+    if (e.type === 'done') Object.assign(turn, { ms: e.ms, cost: e.cost_usd, usage: e.usage, ...(e.degraded && { error: 'the model failed partway through the turn' }) })
     if (e.type === 'error') turn.error = e.message
   }
   turn.cart = (await (await api('GET', '/api/cart', token)).json()) as any
@@ -102,20 +102,24 @@ const all = rows.flatMap((r) => r.turns)
 const avg = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0)
 const pct = (xs: number[], p: number) => [...xs].sort((a, b) => a - b)[Math.min(xs.length - 1, Math.floor(xs.length * p))] ?? 0
 const passed = rows.filter((r) => r.success).length
-const costs = rows.map((r) => (r.turns.length && r.turns.every((t) => t.cost != null) ? r.turns.reduce((s, t) => s + t.cost!, 0) : null))
+const costs = rows.map((r) => (r.turns.some((t) => t.cost != null) ? r.turns.reduce((s, t) => s + (t.cost ?? 0), 0) : null))
 const priced = costs.filter((c) => c != null)
+// Tasks lost to the model provider (no credit, rate limits) say nothing about the agent.
+const providerErrors = rows.filter((r) => r.turns.some((t) => t.error) || r.failures.some((f) => f.startsWith('crashed'))).length
 const summary = {
+  provider_errors: providerErrors,
   model: label, date: new Date().toISOString(), intents: rows.length, task_success: passed, success_rate: passed / rows.length,
   constraint_violations: rows.reduce((s, r) => s + r.violations.length, 0),
   avg_tool_calls: avg(rows.map((r) => r.turns.reduce((s, t) => s + t.tools.length, 0))), avg_turns: avg(rows.map((r) => r.turns.length)),
   latency_per_turn_ms: { p50: pct(all.map((t) => t.ms), 0.5), p95: pct(all.map((t) => t.ms), 0.95) },
   tokens: { input: all.reduce((s, t) => s + t.usage.input, 0), output: all.reduce((s, t) => s + t.usage.output, 0) },
-  avg_cost_usd: priced.length === rows.length ? avg(priced) : null,
+  avg_cost_usd: priced.length ? avg(priced) : null,
 }
 const md = `| Metric | Result |
 |---|---|
 | Model | ${summary.model} |
 | Task success | ${passed}/${rows.length} (${Math.round(summary.success_rate * 100)}%) |
+| Tasks lost to provider errors (counted as failures) | ${providerErrors} |
 | Constraint violations | ${summary.constraint_violations} |
 | Average tool calls per task | ${summary.avg_tool_calls.toFixed(1)} |
 | Average turns per task | ${summary.avg_turns.toFixed(1)} |
@@ -128,7 +132,9 @@ const md = `| Metric | Result |
 ${rows.map((r) => `| ${r.intent.id} | ${r.intent.text} (${r.intent.profile.city}) | ${r.success ? 'pass' : '**fail**'} | ${[...r.violations.map((v) => 'VIOLATION: ' + v), ...r.failures].join('; ')} |`).join('\n')}
 `
 const out = path.resolve(opt.out ?? path.join(import.meta.dirname, 'results'))
+// Only a clean run over at least 25 intents may replace the published result.
+const name = providerErrors || rows.length < 25 ? 'partial' : 'latest'
 fs.mkdirSync(out, { recursive: true })
-fs.writeFileSync(path.join(out, 'latest.json'), JSON.stringify({ summary, rows }, null, 1))
-fs.writeFileSync(path.join(out, 'latest.md'), md)
-console.log('\n' + md.split('\n\n')[0] + `\n\nFull transcripts: ${path.join(out, 'latest.json')}`)
+fs.writeFileSync(path.join(out, `${name}.json`), JSON.stringify({ summary, rows }, null, 1))
+fs.writeFileSync(path.join(out, `${name}.md`), md)
+console.log('\n' + md.split('\n\n')[0] + `\n\nFull transcripts: ${path.join(out, `${name}.json`)}`)

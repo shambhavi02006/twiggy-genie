@@ -200,7 +200,7 @@ export async function createApp(db: Db, opts: { llm: Llm | null; mcpUrl: () => s
     } catch (err: any) {
       if (!(err instanceof DomainError)) console.error('chat turn failed', err?.status ?? '', err?.message)
       send({ type: 'error', message: err instanceof DomainError ? err.message : err?.status === 429
-        ? 'The language model is rate limited right now. Try again in a minute.' : 'Genie could not finish that. Your cart is unchanged by the failure; please try again.' })
+        ? 'The language model is rate limited right now. Try again in a minute.' : 'Genie could not finish that. Nothing was changed; please try again.' })
     }
     res.end()
   })

@@ -68,3 +68,24 @@ test('an ambiguous opener gets a question and no tools', async () => {
   await app.chat(t, 'something nice')
   assert.ok(llm.seenTools[1] > 0, 'never asks twice in a row')
 })
+
+test('an edited cart always ends in a new preview and a question about placing it', async () => {
+  const t = await app.evalToken(profile)
+  llm.steps = [() => tool('add_to_cart', { dish_id: 'D0001' }), () => say('Added. Want a drink too?')]
+  const r = await app.chat(t, 'a mysore dosa')
+  assert.deepEqual(r.tools.map((x: any) => x.name), ['add_to_cart', 'preview_order'])
+  assert.match(r.text, /Shall I place this order\?$/)
+  llm.steps = [() => tool('place_order', { confirmation_id: 'x' }), () => say('Placed.')]
+  assert.equal((await app.chat(t, 'yes')).tools[0].result.status, 'placed')
+})
+
+test('if the model dies after the order went through, the user is still told', async () => {
+  const t = await app.evalToken(profile)
+  llm.steps = [() => tool('add_to_cart', { dish_id: 'D0001' }), () => tool('preview_order'), () => say('Shall I place the order?')]
+  await app.chat(t, 'a mysore dosa')
+  llm.steps = [() => tool('place_order', { confirmation_id: 'x' }), () => { throw new Error('out of credit') }]
+  const r = await app.chat(t, 'yes')
+  assert.match(r.text, /^Your order TWG\w+ is placed: ₹343/)
+  assert.equal(r.events.at(-1).degraded, true)
+  assert.equal((await orders(t)).length, 1)
+})

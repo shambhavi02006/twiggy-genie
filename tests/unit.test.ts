@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { decide, isClearYes, isVague, statedAllergens, statedBudget, statedDiet } from '../server/agent/policy.ts'
+import { asksToPlace, decide, isClearYes, isVague, replyLanguage, statedAllergens, statedBudget, statedDiet } from '../server/agent/policy.ts'
 import type { Dish } from '../server/domain/catalog.ts'
 import { distanceKm, travelMinutes } from '../server/domain/geo.ts'
 import { dishBlocks, normalizeAllergens, normalizeDiet, safeDescription, tighten } from '../server/domain/guardrails.ts'
@@ -81,4 +81,17 @@ test('ask or act', () => {
   assert.equal(decide('something nice', { ...fresh, askedLastTurn: true }).mode, 'act')
   for (const s of ['a dessert under 150', 'chicken biryani for two', 'something spicy', 'jain food, gluten free']) assert.equal(decide(s, fresh).mode, 'act', s)
   assert.equal(isVague('kuch accha khana mangwao'), true)
+})
+
+test('reply language follows the user and survives a short yes', () => {
+  assert.equal(replyLanguage('a dessert under 150'), 'English')
+  assert.equal(replyLanguage('bhai kuch spicy mangwao'), 'Hinglish in Latin letters')
+  assert.equal(replyLanguage('yes', 'Hinglish in Latin letters'), 'Hinglish in Latin letters')
+  assert.equal(replyLanguage('कुछ मीठा'), 'Hindi in Devanagari')
+})
+
+test('only a question about placing the order counts', () => {
+  assert.equal(asksToPlace('That is ₹300. Shall I place the order?'), true)
+  assert.equal(asksToPlace('Your order is ₹300. Want to add raita?'), false)
+  assert.equal(asksToPlace('Total ₹300.'), false)
 })

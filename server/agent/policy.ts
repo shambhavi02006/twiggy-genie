@@ -74,3 +74,21 @@ export function decide(text: string, ctx: { cartEmpty: boolean; hasHistory: bool
     return { mode: 'ask', reason: 'The request gives no dish, cuisine, taste or price to go on. Ask one short question offering two or three concrete directions.' }
   return { mode: 'act' }
 }
+
+const HINGLISH = /\b(kuch|kuchh|mujhe|chahiye|mangwao|mangwa|mangao|bhai|yaar|haan|nahi|nahin|kar do|kardo|hai|hain|khana|khaana|meetha|teekha|theek|accha|acha|achha|ke andar|se kam|wala|wali|bhej|aur|ek|jaldi|bhook)\b/i
+export type Language = 'English' | 'Hinglish in Latin letters' | 'Hindi in Devanagari'
+/** Models drift between scripts, so the reply language is decided here. Short replies keep the current one. */
+export function replyLanguage(text: string, current: Language = 'English'): Language {
+  if (/[\u0900-\u097F]/.test(text)) return 'Hindi in Devanagari'
+  if (HINGLISH.test(text)) return 'Hinglish in Latin letters'
+  return text.trim().split(/\s+/).length > 3 ? 'English' : current
+}
+
+/** Does the reply end by asking to place the order? If not, a "yes" to it would be ambiguous. */
+export function asksToPlace(reply: string): boolean {
+  const question = reply.trim().split(/(?<=[.!?।\n])\s*/).findLast((s) => s.includes('?')) ?? ''
+  return /\b(place|confirm|order|pakka)\b|ऑर्डर|कन्फर्म/i.test(question)
+}
+export const PLACE_QUESTION: Record<Language, string> = {
+  English: 'Shall I place this order?', 'Hinglish in Latin letters': 'Yeh order place kar doon?', 'Hindi in Devanagari': 'क्या मैं यह ऑर्डर कर दूँ?',
+}

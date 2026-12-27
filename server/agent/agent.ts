@@ -3,15 +3,15 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { Db } from '../db.ts'
 import type { User } from '../domain/users.ts'
 import { DomainError } from '../domain/errors.ts'
-import type { Llm, Message, Tool } from './llm.ts'
-import { decide, isClearYes, liftsBudget, statedAllergens, statedBudget, statedDiet } from './policy.ts'
+import type { Completion, Llm, Message, Tool, ToolCall, Usage } from './llm.ts'
+import { asksToPlace, decide, isClearYes, type Language, liftsBudget, PLACE_QUESTION, replyLanguage, statedAllergens, statedBudget, statedDiet } from './policy.ts'
 import { systemPrompt } from './prompt.ts'
 
 export type AgentEvent =
   | { type: 'text'; delta: string }
   | { type: 'tool_start'; id: string; name: string; args: Record<string, unknown> }
   | { type: 'tool_end'; id: string; name: string; ok: boolean; ms: number; result: any }
-  | { type: 'done'; usage: { input: number; output: number }; cost_usd: number | null; tool_calls: number; ms: number }
+  | { type: 'done'; usage: Usage; cost_usd: number | null; tool_calls: number; ms: number; /** The model failed partway and code finished the turn */ degraded: boolean }
 
 interface ChatState {
   turn: number
@@ -21,6 +21,7 @@ interface ChatState {
   allergens?: string[]
   diet?: 'veg' | 'jain' | 'eggetarian' | 'nonveg'
   budget?: number
+  language?: Language
 }
 
 const MAX_STEPS = 10
@@ -34,6 +35,14 @@ function simplify(schema: any): any {
     .filter(([k]) => !['$schema', 'additionalProperties', 'exclusiveMinimum', 'maxLength'].includes(k))
     .map(([k, v]) => [k, simplify(v)]))
 }
+
+/** Some models fill unused optional arguments with null, and some providers then reject the call. */
+function allowNull(schema: any): any {
+  const required = new Set(schema.required ?? [])
+  return { ...schema, properties: Object.fromEntries(Object.entries<any>(schema.properties ?? {}).map(([k, v]) =>
+    [k, required.has(k) ? v : { ...v, type: [v.type, 'null'], ...(v.enum && { enum: [...v.enum, null] }) }])) }
+}
+const dropNulls = (args: Record<string, unknown>) => Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null))
 
 function lastTurns(messages: Message[], n: number): Message[] {
   const starts = messages.flatMap((m, i) => (m.role === 'user' ? [i] : []))
@@ -89,6 +98,8 @@ export class Genie {
     let budget = statedBudget(text) ?? (liftsBudget(text) ? undefined : state.budget)
     const clearYes = isClearYes(text)
     let pending = state.pending
+    let edited = false
+    const language = replyLanguage(text, state.language)
 
     const call = async (name: string, args: Record<string, unknown>) => {
       const r: any = await mcp.callTool({ name, arguments: args })
@@ -101,16 +112,18 @@ export class Genie {
     const decision = decide(text, { cartEmpty: !cart.items?.length, hasHistory: messages.length > 0, askedLastTurn: !!state.askedLastTurn })
 
     const system = systemPrompt({
-      user, cart, decision, budget, clearYes, awaitingYes: !!pending, allergens: [...new Set([...user.allergens, ...allergens])],
+      user, cart, decision, budget, clearYes, language, awaitingYes: !!pending, allergens: [...new Set([...user.allergens, ...allergens])],
       now: new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'long', hour: 'numeric', minute: '2-digit' }),
     })
     const tools: Tool[] = decision.mode === 'ask' ? [] : (await mcp.listTools()).tools.map((t) => ({
-      type: 'function', function: { name: t.name, description: t.description, parameters: simplify(t.inputSchema) },
+      type: 'function', function: { name: t.name, description: t.description, parameters: this.llm.nullableOptionals ? allowNull(simplify(t.inputSchema)) : simplify(t.inputSchema) },
     }))
     messages.push({ role: 'user', content: text })
-    const usage = { input: 0, output: 0 }
+    const usage: Usage = { input: 0, output: 0 }
     let toolCount = 0
     let reply = ''
+    let degraded = false
+    let placed: { order_id: string; total: number; restaurant_name: string } | undefined
 
     /** The gate in front of place_order: a clear yes, to a preview from an earlier turn. */
     const execute = async (name: string, args: Record<string, unknown>) => {
@@ -127,21 +140,49 @@ export class Genie {
       }
       if (name === 'preview_order' && budget) args = { max_total: budget }
       const out = await call(name, args)
-      if (out.ok && ['add_to_cart', 'update_cart_item'].includes(name)) pending = undefined
-      if (out.ok && name === 'preview_order') pending = { id: out.result.confirmation_id, turn }
+      if (out.ok && ['add_to_cart', 'update_cart_item'].includes(name)) { pending = undefined; edited = out.result.items.length > 0 }
+      if (out.ok && name === 'preview_order') { pending = { id: out.result.confirmation_id, turn }; edited = false }
       if (name === 'place_order') {
         pending = out.result.status === 'reconfirmation_required' ? { id: out.result.confirmation_id, turn } : undefined
-        if (out.result.status === 'placed') budget = undefined
+        if (out.result.status === 'placed') { budget = undefined; placed = out.result.order }
       }
       return out
     }
 
+    const runTool = async (c: ToolCall) => {
+      toolCount++
+      let args: Record<string, unknown> | undefined
+      try { args = dropNulls(JSON.parse(c.function.arguments || '{}')) } catch { /* reported to the model below */ }
+      emit({ type: 'tool_start', id: c.id, name: c.function.name, args: args ?? {} })
+      const t0 = performance.now()
+      const r = args
+        ? await execute(c.function.name, args)
+        : { ok: false, result: { error: { code: 'BAD_ARGUMENTS', message: 'Arguments were not valid JSON.' } } }
+      emit({ type: 'tool_end', id: c.id, name: c.function.name, ok: r.ok, ms: Math.round(performance.now() - t0), result: r.result })
+      messages.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(r.result) })
+    }
+
     for (let step = 0; step < MAX_STEPS; step++) {
       const lastStep = step === MAX_STEPS - 1
-      const out = await this.llm.complete([{ role: 'system', content: system }, ...lastTurns(messages, HISTORY_TURNS)],
-        lastStep ? [] : tools, (delta) => emit({ type: 'text', delta }), signal)
+      let out: Completion
+      try {
+        out = await this.llm.complete([{ role: 'system', content: system }, ...lastTurns(messages, HISTORY_TURNS)],
+          lastStep ? [] : tools, (delta) => emit({ type: 'text', delta }), signal)
+      } catch (err: any) {
+        // Nothing has happened yet: report a plain failure. Otherwise tools have already run, and
+        // the user must hear what they did, above all if an order was placed.
+        if (!toolCount) throw err
+        console.error('model failed mid-turn', err?.status ?? '', err?.message)
+        degraded = true
+        reply = placed ? `Your order ${placed.order_id} is placed: ₹${placed.total} from ${placed.restaurant_name}.`
+          : 'I lost my connection partway through. Your cart shows where things stand; please tell me again what you would like.'
+        emit({ type: 'text', delta: reply })
+        messages.push({ role: 'assistant', content: reply })
+        break
+      }
       usage.input += out.usage.input
       usage.output += out.usage.output
+      if (out.usage.cost != null) usage.cost = (usage.cost ?? 0) + out.usage.cost
       const calls = tools.length && !lastStep ? out.toolCalls : []
       messages.push({ role: 'assistant', content: out.text || (calls.length ? null : 'Sorry, I lost my train of thought. Could you say that again?'), ...(calls.length && { tool_calls: calls }) })
       reply = out.text
@@ -151,28 +192,35 @@ export class Genie {
       }
       if (out.text) emit({ type: 'text', delta: '\n\n' })
       // One at a time: these calls change the same cart, so order matters.
-      for (const c of calls) {
-        toolCount++
-        let args: Record<string, unknown> | undefined
-        try { args = JSON.parse(c.function.arguments || '{}') } catch { /* reported to the model below */ }
-        emit({ type: 'tool_start', id: c.id, name: c.function.name, args: args ?? {} })
-        const t0 = performance.now()
-        const r = args
-          ? await execute(c.function.name, args)
-          : { ok: false, result: { error: { code: 'BAD_ARGUMENTS', message: 'Arguments were not valid JSON.' } } }
-        emit({ type: 'tool_end', id: c.id, name: c.function.name, ok: r.ok, ms: Math.round(performance.now() - t0), result: r.result })
-        messages.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(r.result) })
-      }
+      for (const c of calls) await runTool(c)
     }
 
+    const append = (more: string) => {
+      emit({ type: 'text', delta: more })
+      const last = messages.at(-1)!
+      last.content = `${last.content ?? ''}${more}`
+      reply += more
+    }
+    if (decision.mode === 'ask' && !reply.includes('?')) append('?')
+    // A changed cart always ends in a fresh preview, whether or not the model asked for one.
+    if (edited) {
+      const answer = messages.pop()!
+      const c: ToolCall = { id: `auto_${turn}`, type: 'function', function: { name: 'preview_order', arguments: '{}' } }
+      messages.push({ role: 'assistant', content: null, tool_calls: [c] })
+      await runTool(c)
+      messages.push(answer)
+    }
+    // A later "yes" must mean "place it", so that has to be the question on the table.
+    if (pending?.turn === turn && !asksToPlace(reply)) append(`\n\n${PLACE_QUESTION[language]}`)
+
     const next: ChatState = {
-      turn, pending, allergens, diet: lastingDiet, budget,
+      turn, pending, allergens, diet: lastingDiet, budget, language,
       askedLastTurn: decision.mode === 'ask' || (toolCount === 0 && reply.includes('?')),
     }
     await this.db.query(
       `INSERT INTO chats (user_id, messages, state) VALUES ($1,$2::jsonb,$3::jsonb)
        ON CONFLICT (user_id) DO UPDATE SET messages=excluded.messages, state=excluded.state`,
       [user.id, JSON.stringify(lastTurns(messages, 40)), JSON.stringify(next)])
-    emit({ type: 'done', usage, cost_usd: this.llm.cost(usage), tool_calls: toolCount, ms: Math.round(performance.now() - started) })
+    emit({ type: 'done', usage, cost_usd: this.llm.cost(usage), tool_calls: toolCount, ms: Math.round(performance.now() - started), degraded })
   }
 }
