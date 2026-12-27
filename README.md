@@ -30,6 +30,19 @@ Without `DATABASE_URL` it uses embedded Postgres in `.data/`. The MCP server wor
 | `npm run eval` | Runs the 40 sample intents against the real model |
 | `npm run dev` / `npm run dev:web` | Server with reload / web app with hot reload on port 5173 |
 
+Every setting is listed and explained in [.env.example](.env.example).
+
+## Test logins
+
+For the live web app. These are shared demo accounts with simulated orders only, so do not enter personal details.
+
+| Email | Password | Profile |
+|---|---|---|
+| `veg@twiggy.example` | `twiggy-demo-veg` | Vegetarian, peanut allergy, Bengaluru, ₹500 budget |
+| `nonveg@twiggy.example` | `twiggy-demo-nonveg` | Non-vegetarian, shellfish allergy, Mumbai, ₹800 budget |
+
+You can also sign up with any email address; it is not verified. For MCP, use a test token instead:
+
 ## Get a test token
 
 ```sh
@@ -106,6 +119,27 @@ What the dataset cannot satisfy: there is no paneer biryani or chicken biryani i
 
 `Dockerfile` and `render.yaml` are included. On Render: New, Blueprint, pick this repo, then set `DATABASE_URL` (Neon or Supabase) and a model key. The live site runs this way, on Render and Neon in Singapore. Pushes do not redeploy it: use Manual Deploy in Render, or connect the GitHub repo there for automatic deploys. Use a real database there: embedded Postgres is lost on every redeploy. Run one instance, because live updates are held in memory.
 
-## Beyond the core
+## Feature status
 
-Streaming replies with a readable tool trace, preference memory, live order status in the chat, voice in and out (Chrome, Edge and Safari), Hinglish, group orders from a shared link, and suggestions from the time of day and weather.
+| | Feature | Status |
+|---|---|---|
+| M1 | Sign-up, login, profile, per-user carts and orders | Done |
+| M2 | Commerce API, filters, ETA, order lifecycle, closed restaurants | Done |
+| M3 | MCP server with typed schemas, per-user tokens and confirmation ids | Done. Tested with MCP Inspector and `mcp-remote`; not yet opened in Claude Desktop or Cursor |
+| M4 | Genie: multi-turn edits, one clarifying question, preview then "yes" | Done |
+| M5 | Guardrails in code: allergens, diet, ₹2,000 re-check, injected text | Done |
+| M6 | Evals over 40 intents | Script done. No run has finished without provider errors yet, see [Eval results](#eval-results) |
+| G1 | Streaming replies with a readable tool trace | Done |
+| G2 | Preference memory ("my usual") | Done |
+| G3 | Live order status in the chat (SSE) | Done |
+| Bonus | Hinglish, group orders by shared link, time and weather suggestions | Done |
+| Bonus | Voice in and out (Chrome, Edge, Safari) | Built, not yet tested by hand |
+
+## AI usage log
+
+| Where | Tool | Used for |
+|---|---|---|
+| Building | Claude Code (Claude Opus 5.6) | Wrote the server, web app, tests, eval scripts and docs from the project brief, debugged them, and deployed to Render and Neon |
+| Running | `openai/gpt-oss-120b` through OpenRouter, with Groq as fallback | Genie's chat and the eval runs |
+
+How AI-written code was checked: automated tests, an eval grader that shares no code with the guardrails, and order flows run against the live site. Examples of AI mistakes found and fixed are under [Eval results](#eval-results).
