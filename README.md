@@ -104,7 +104,7 @@ What the dataset cannot satisfy: there is no paneer biryani or chicken biryani i
 
 ## Deploy
 
-`Dockerfile` and `render.yaml` are included. On Render: New, Blueprint, pick this repo, then set `DATABASE_URL` (Neon or Supabase) and a model key. The live site runs this way, on Render and Neon in Singapore, and redeploys on every push to `main`. Use a real database there: embedded Postgres is lost on every redeploy. Run one instance, because live updates are held in memory.
+`Dockerfile` and `render.yaml` are included. On Render: New, Blueprint, pick this repo, then set `DATABASE_URL` (Neon or Supabase) and a model key. The live site runs this way, on Render and Neon in Singapore. Pushes do not redeploy it: use Manual Deploy in Render, or connect the GitHub repo there for automatic deploys. Use a real database there: embedded Postgres is lost on every redeploy. Run one instance, because live updates are held in memory.
 
 ## Beyond the core
 
